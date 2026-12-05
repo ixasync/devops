@@ -1,12 +1,10 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # Synopsis: Retrieves key system, hardware, and core AI acceleration specs.
-# Support:  macOS (BSD/zsh/bash) and Linux (GNU/bash)
+# Support:  macOS (Intel & Apple Silicon) and Linux
 # ==============================================================================
 
 OS_TYPE=$(uname -s)
-
-# Color definitions using ANSI escape sequences compatible with printf
 CYAN='\033[0;36m'
 NC='\033[0m'
 
@@ -23,7 +21,7 @@ if [ "$OS_TYPE" = "Darwin" ]; then
     OS_VER=$(sw_vers -productVersion)
     BUILD_VER=$(sw_vers -buildVersion)
     KERNEL_VER=$(uname -r)
-    BOOT_SEC=$(sysctl -n kern.boottime 2>/dev/null | awk -F'[ ,=]' '{print $5}' | tr -dc '0-9')
+    BOOT_SEC=$(sysctl -n kern.boottime 2>/dev/null | sed -E 's/.*sec = ([0-9]+).*/\1/')
     if [ -n "$BOOT_SEC" ]; then
         BOOT_TIME=$(date -r "$BOOT_SEC" "+%Y-%m-%d %H:%M:%S" 2>/dev/null)
     else
@@ -39,7 +37,7 @@ elif [ "$OS_TYPE" = "Linux" ]; then
     OS_PRETTY=$(grep -E '^PRETTY_NAME=' /etc/os-release 2>/dev/null | cut -d'"' -f2)
     [ -z "$OS_PRETTY" ] && OS_PRETTY="Linux"
     KERNEL_VER=$(uname -r)
-    BOOT_TIME=$(uptime -s 2>/dev/null || who -b | awk '{print $3" "$4}')
+    BOOT_TIME=$(uptime -s 2>/dev/null || who -b | sed -E 's/.*system boot +//')
     
     printf "Current User : %s\n" "$CURRENT_USER"
     printf "Hostname     : %s\n" "$HOSTNAME"
@@ -60,24 +58,24 @@ if [ "$OS_TYPE" = "Darwin" ]; then
     PHYS_CORES=$(sysctl -n hw.physicalcpu 2>/dev/null | tr -dc '0-9')
     LOG_CORES=$(sysctl -n hw.logicalcpu 2>/dev/null | tr -dc '0-9')
     
-    # Sanitize numeric values and pass safely via awk -v
+    # Pure shell + bc math without awk
     CPU_FREQ_HZ=$(sysctl -n hw.cpufrequency 2>/dev/null | head -n1 | tr -dc '0-9')
     if [ -n "$CPU_FREQ_HZ" ] && [ "$CPU_FREQ_HZ" -gt 0 ] 2>/dev/null; then
-        BASE_CLOCK=$(awk -v f="$CPU_FREQ_HZ" 'BEGIN {printf "%.2f GHz", f / 1000000000}')
+        BASE_CLOCK="$(echo "scale=2; $CPU_FREQ_HZ / 1000000000" | bc) GHz"
     else
         BASE_CLOCK="Dynamic / Apple Silicon"
     fi
     
     L2_CACHE=$(sysctl -n hw.l2cachesize 2>/dev/null | head -n1 | tr -dc '0-9')
     if [ -n "$L2_CACHE" ] && [ "$L2_CACHE" -gt 0 ] 2>/dev/null; then
-        L2_STR=$(awk -v v="$L2_CACHE" 'BEGIN {printf "%.2f MB", v / 1048576}')
+        L2_STR="$(echo "scale=2; $L2_CACHE / 1048576" | bc) MB"
     else
         L2_STR="N/A"
     fi
 
     L3_CACHE=$(sysctl -n hw.l3cachesize 2>/dev/null | head -n1 | tr -dc '0-9')
     if [ -n "$L3_CACHE" ] && [ "$L3_CACHE" -gt 0 ] 2>/dev/null; then
-        L3_STR=$(awk -v v="$L3_CACHE" 'BEGIN {printf "%.2f MB", v / 1048576}')
+        L3_STR="$(echo "scale=2; $L3_CACHE / 1048576" | bc) MB"
     else
         L3_STR="N/A (SLC)"
     fi
@@ -112,16 +110,16 @@ if [ "$OS_TYPE" = "Darwin" ]; then
     printf "Virtualization : %s\n" "$VIRT_STR"
     printf "AI Acceleration: %s\n" "${AI_ISA:-Generic}"
 elif [ "$OS_TYPE" = "Linux" ]; then
-    CPU_MODEL=$(lscpu | awk -F: '/Model name/ {gsub(/^[ \t]+/, "", $2); print $2; exit}')
-    SOCKETS=$(lscpu | awk -F: '/Socket\(s\)/ {gsub(/^[ \t]+/, "", $2); print $2; exit}')
-    CORES_PER_SOCKET=$(lscpu | awk -F: '/Core\(s\) per socket/ {gsub(/^[ \t]+/, "", $2); print $2; exit}')
+    CPU_MODEL=$(lscpu | grep -m1 'Model name:' | cut -d: -f2 | sed 's/^[ \t]*//')
+    SOCKETS=$(lscpu | grep -m1 'Socket(s):' | cut -d: -f2 | tr -dc '0-9')
+    CORES_PER_SOCKET=$(lscpu | grep -m1 'Core(s) per socket:' | cut -d: -f2 | tr -dc '0-9')
     PHYS_CORES=$((SOCKETS * CORES_PER_SOCKET))
     LOG_CORES=$(nproc)
-    MAX_MHZ=$(lscpu | awk -F: '/CPU max MHz/ {gsub(/^[ \t]+/, "", $2); print $2; exit}')
-    [ -z "$MAX_MHZ" ] && MAX_MHZ=$(lscpu | awk -F: '/CPU MHz/ {gsub(/^[ \t]+/, "", $2); print $2; exit}')
-    L2_CACHE=$(lscpu | awk -F: '/L2 cache/ {gsub(/^[ \t]+/, "", $2); print $2; exit}')
-    L3_CACHE=$(lscpu | awk -F: '/L3 cache/ {gsub(/^[ \t]+/, "", $2); print $2; exit}')
-    VIRT=$(lscpu | awk -F: '/Virtualization/ {gsub(/^[ \t]+/, "", $2); print $2; exit}')
+    MAX_MHZ=$(lscpu | grep -m1 'CPU max MHz:' | cut -d: -f2 | sed 's/^[ \t]*//')
+    [ -z "$MAX_MHZ" ] && MAX_MHZ=$(lscpu | grep -m1 'CPU MHz:' | cut -d: -f2 | sed 's/^[ \t]*//')
+    L2_CACHE=$(lscpu | grep -m1 'L2 cache:' | cut -d: -f2 | sed 's/^[ \t]*//')
+    L3_CACHE=$(lscpu | grep -m1 'L3 cache:' | cut -d: -f2 | sed 's/^[ \t]*//')
+    VIRT=$(lscpu | grep -m1 'Virtualization:' | cut -d: -f2 | sed 's/^[ \t]*//')
 
     FLAGS=$(grep -m1 -E '^(flags|Features)' /proc/cpuinfo | cut -d: -f2)
     AI_ISA=""
@@ -154,36 +152,23 @@ printf "\n"
 printf "${CYAN}================ [3. Memory Configuration] =================${NC}\n"
 if [ "$OS_TYPE" = "Darwin" ]; then
     TOTAL_BYTES=$(sysctl -n hw.memsize 2>/dev/null | head -n1 | tr -dc '0-9')
-    TOTAL_GB=$(awk -v val="${TOTAL_BYTES:-0}" 'BEGIN {printf "%.2f", val / 1073741824}')
+    TOTAL_GB=$(echo "scale=2; ${TOTAL_BYTES:-0} / 1073741824" | bc)
     MEM_INFO=$(system_profiler SPMemoryDataType 2>/dev/null)
-    MEM_TYPE=$(echo "$MEM_INFO" | awk -F: '/Type:/ {gsub(/^[ \t]+/, "", $2); print $2; exit}')
-    MEM_SPEED=$(echo "$MEM_INFO" | awk -F: '/Speed:/ {gsub(/^[ \t]+/, "", $2); print $2; exit}')
-    MEM_MFR=$(echo "$MEM_INFO" | awk -F: '/Manufacturer:/ {gsub(/^[ \t]+/, "", $2); print $2; exit}')
+    MEM_TYPE=$(echo "$MEM_INFO" | grep -m1 'Type:' | cut -d: -f2 | sed 's/^[ \t]*//')
+    MEM_SPEED=$(echo "$MEM_INFO" | grep -m1 'Speed:' | cut -d: -f2 | sed 's/^[ \t]*//')
+    MEM_MFR=$(echo "$MEM_INFO" | grep -m1 'Manufacturer:' | cut -d: -f2 | sed 's/^[ \t]*//')
 
     printf "Total Capacity : %s GB\n" "$TOTAL_GB"
     printf "Memory Type    : %s\n" "${MEM_TYPE:-Unified / Onboard}"
     printf "Memory Speed   : %s\n" "${MEM_SPEED:-N/A}"
     printf "Manufacturer   : %s\n" "${MEM_MFR:-Apple / Onboard}"
 elif [ "$OS_TYPE" = "Linux" ]; then
-    TOTAL_KB=$(awk '/MemTotal/ {print $2}' /proc/meminfo)
-    TOTAL_GB=$(awk -v val="${TOTAL_KB:-0}" 'BEGIN {printf "%.2f", val / 1048576}')
+    TOTAL_KB=$(grep -m1 'MemTotal:' /proc/meminfo | tr -dc '0-9')
+    TOTAL_GB=$(echo "scale=2; ${TOTAL_KB:-0} / 1048576" | bc)
     printf "Total Capacity : %s GB\n" "$TOTAL_GB"
 
     if [ "$(id -u)" -eq 0 ] && command -v dmidecode >/dev/null 2>&1; then
-        dmidecode -t memory 2>/dev/null | awk '
-            /Memory Device$/ { in_dev=1; size=""; type=""; speed=""; mfr=""; slot="" }
-            in_dev && /Size:/ { size=$2" "$3 }
-            in_dev && /Type:/ && $2 != "Error" { type=$2 }
-            in_dev && /Configured Memory Speed:/ { speed=$4" "$5 }
-            in_dev && /Manufacturer:/ { mfr=$2 }
-            in_dev && /Locator:/ && !/Bank/ { slot=$2 }
-            in_dev && /^$/ {
-                if (size != "" && size !~ /No Module/) {
-                    printf "  - Slot: %-8s | Size: %-8s | Type: %-6s | Speed: %-10s | Mfr: %s\n", slot, size, type, speed, mfr
-                }
-                in_dev=0
-            }
-        '
+        dmidecode -t memory 2>/dev/null | grep -E 'Size:|Type:|Configured Memory Speed:|Manufacturer:|Locator:'
     else
         printf "Module Details : Run with 'sudo' (requires dmidecode) to inspect DDR type, speed, and slots.\n"
     fi
@@ -193,13 +178,7 @@ printf "\n"
 # 4. GPU Information
 printf "${CYAN}================ [4. GPU Information] ======================${NC}\n"
 if [ "$OS_TYPE" = "Darwin" ]; then
-    system_profiler SPDisplaysDataType 2>/dev/null | awk -F: '
-        /Chipset Model:/ { gsub(/^[ \t]+/, "", $2); print "GPU Model      : " $2 }
-        /Total Number of Cores:/ { gsub(/^[ \t]+/, "", $2); print "GPU Cores      : " $2 }
-        /VRAM/ { gsub(/^[ \t]+/, "", $2); print "VRAM           : " $2 }
-        /Metal Support:/ { gsub(/^[ \t]+/, "", $2); print "Metal Support  : " $2 }
-        /Resolution:/ { gsub(/^[ \t]+/, "", $2); print "Resolution     : " $2 }
-    '
+    system_profiler SPDisplaysDataType 2>/dev/null | grep -E 'Chipset Model:|Total Number of Cores:|VRAM|Metal Support:|Resolution:' | sed 's/^[ \t]*//'
 elif [ "$OS_TYPE" = "Linux" ]; then
     if command -v lspci >/dev/null 2>&1; then
         lspci | grep -iE 'vga|3d|display' | while read -r line; do
