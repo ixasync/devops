@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Synopsis: Retrieves key system and hardware specifications relevant to developers.
-# Support:  macOS (Darwin) and Linux (Ubuntu/Debian/RHEL/Arch/etc.)
+# Synopsis: Retrieves key system, hardware, and core AI acceleration specs.
+# Support:  macOS (BSD userland) and Linux (GNU userland)
 # ==============================================================================
 
 OS_TYPE=$(uname -s)
@@ -23,7 +23,9 @@ if [ "$OS_TYPE" = "Darwin" ]; then
     OS_VER=$(sw_vers -productVersion)
     BUILD_VER=$(sw_vers -buildVersion)
     KERNEL_VER=$(uname -r)
-    BOOT_TIME=$(sysctl -n kern.boottime | awk -F'[ ,=]' '{print strftime("%Y-%m-%d %H:%M:%S", $5)}')
+    BOOT_SEC=$(sysctl -n kern.boottime | awk -F'[ ,=]' '{print $5}')
+    BOOT_TIME=$(date -r "$BOOT_SEC" "+%Y-%m-%d %H:%M:%S" 2>/dev/null || echo "Unknown")
+    
     echo "Current User : $CURRENT_USER"
     echo "Hostname     : $HOSTNAME"
     echo "OS Edition   : $OS_NAME $OS_VER (Build $BUILD_VER)"
@@ -34,6 +36,7 @@ elif [ "$OS_TYPE" = "Linux" ]; then
     [ -z "$OS_PRETTY" ] && OS_PRETTY="Linux"
     KERNEL_VER=$(uname -r)
     BOOT_TIME=$(uptime -s 2>/dev/null || who -b | awk '{print $3" "$4}')
+    
     echo "Current User : $CURRENT_USER"
     echo "Hostname     : $HOSTNAME"
     echo "OS Edition   : $OS_PRETTY"
@@ -45,25 +48,43 @@ else
 fi
 echo ""
 
-# 2. CPU Model and Core Parameters
-echo -e "${CYAN}================ [2. CPU Specifications] ===================${NC}"
+# 2. CPU Model, Core Parameters, and Core AI Acceleration
+echo -e "${CYAN}================ [2. CPU & AI Acceleration] ================${NC}"
 if [ "$OS_TYPE" = "Darwin" ]; then
     CPU_MODEL=$(sysctl -n machdep.cpu.brand_string 2>/dev/null || echo "Apple Silicon")
     PHYS_CORES=$(sysctl -n hw.physicalcpu)
     LOG_CORES=$(sysctl -n hw.logicalcpu)
-    # Apple Silicon does not expose base clock via sysctl; fallback gracefully
     CPU_FREQ_HZ=$(sysctl -n hw.cpufrequency 2>/dev/null)
+    
     if [ -n "$CPU_FREQ_HZ" ]; then
         BASE_CLOCK="$(awk "BEGIN {printf \"%.2f\", $CPU_FREQ_HZ / 1000000000}") GHz"
     else
         BASE_CLOCK="Dynamic / Apple Silicon"
     fi
+    
     L2_CACHE=$(sysctl -n hw.l2cachesize 2>/dev/null)
     L3_CACHE=$(sysctl -n hw.l3cachesize 2>/dev/null)
     L2_STR=$([ -n "$L2_CACHE" ] && echo "$(awk "BEGIN {printf \"%.2f\", $L2_CACHE / 1048576}") MB" || echo "N/A")
     L3_STR=$([ -n "$L3_CACHE" ] && echo "$(awk "BEGIN {printf \"%.2f\", $L3_CACHE / 1048576}") MB" || echo "N/A")
     VIRT_SUPPORT=$(sysctl -n kern.hv_support 2>/dev/null)
     [ "$VIRT_SUPPORT" = "1" ] && VIRT_STR="Enabled" || VIRT_STR="Disabled/N/A"
+
+    # Check mainstream AI inference instruction sets only
+    AI_ISA=""
+    if [ "$ARCH" = "arm64" ]; then
+        [ "$(sysctl -n hw.optional.neon 2>/dev/null)" = "1" ] && AI_ISA="$AI_ISA NEON"
+        [ "$(sysctl -n hw.optional.arm.FEAT_DotProd 2>/dev/null)" = "1" ] && AI_ISA="$AI_ISA DotProd"
+        [ "$(sysctl -n hw.optional.arm.FEAT_I8MM 2>/dev/null)" = "1" ] && AI_ISA="$AI_ISA I8MM"
+        [ "$(sysctl -n hw.optional.arm.FEAT_BF16 2>/dev/null)" = "1" ] && AI_ISA="$AI_ISA BF16"
+        [ -n "$(sysctl -n hw.optional.amx_version 2>/dev/null)" ] && AI_ISA="$AI_ISA AMX"
+    else
+        RAW_FEATURES=$(sysctl -n machdep.cpu.features machdep.cpu.leaf7_features 2>/dev/null)
+        echo "$RAW_FEATURES" | grep -qw "AVX2" && AI_ISA="$AI_ISA AVX2"
+        echo "$RAW_FEATURES" | grep -qw "FMA" && AI_ISA="$AI_ISA FMA"
+        echo "$RAW_FEATURES" | grep -qw "AVX512F" && AI_ISA="$AI_ISA AVX512"
+        echo "$RAW_FEATURES" | grep -qw "AVX512VNNI" && AI_ISA="$AI_ISA VNNI"
+    fi
+    AI_ISA=$(echo "$AI_ISA" | xargs)
 
     echo "CPU Model      : $CPU_MODEL"
     echo "Architecture   : $ARCH"
@@ -73,6 +94,7 @@ if [ "$OS_TYPE" = "Darwin" ]; then
     echo "L2 Cache       : $L2_STR"
     echo "L3 Cache       : $L3_STR"
     echo "Virtualization : $VIRT_STR"
+    echo "AI Acceleration: ${AI_ISA:-Generic (通用)}"
 elif [ "$OS_TYPE" = "Linux" ]; then
     CPU_MODEL=$(lscpu | awk -F: '/Model name/ {gsub(/^[ \t]+/, "", $2); print $2; exit}')
     SOCKETS=$(lscpu | awk -F: '/Socket\(s\)/ {gsub(/^[ \t]+/, "", $2); print $2; exit}')
@@ -85,6 +107,23 @@ elif [ "$OS_TYPE" = "Linux" ]; then
     L3_CACHE=$(lscpu | awk -F: '/L3 cache/ {gsub(/^[ \t]+/, "", $2); print $2; exit}')
     VIRT=$(lscpu | awk -F: '/Virtualization/ {gsub(/^[ \t]+/, "", $2); print $2; exit}')
 
+    # Check mainstream AI inference flags only
+    FLAGS=$(grep -m1 -E '^(flags|Features)' /proc/cpuinfo | cut -d: -f2)
+    AI_ISA=""
+    if [[ "$ARCH" == "aarch64" || "$ARCH" == "arm64" ]]; then
+        echo "$FLAGS" | grep -qwE "asimd|neon" && AI_ISA="$AI_ISA NEON"
+        echo "$FLAGS" | grep -qw "asimddp" && AI_ISA="$AI_ISA DotProd"
+        echo "$FLAGS" | grep -qw "i8mm" && AI_ISA="$AI_ISA I8MM"
+        echo "$FLAGS" | grep -qw "bf16" && AI_ISA="$AI_ISA BF16"
+    else
+        echo "$FLAGS" | grep -qw "avx2" && AI_ISA="$AI_ISA AVX2"
+        echo "$FLAGS" | grep -qw "fma" && AI_ISA="$AI_ISA FMA"
+        echo "$FLAGS" | grep -qw "avx512f" && AI_ISA="$AI_ISA AVX512"
+        echo "$FLAGS" | grep -qwE "avx512_vnni|avx_vnni" && AI_ISA="$AI_ISA VNNI"
+        echo "$FLAGS" | grep -qw "amx_tile" && AI_ISA="$AI_ISA AMX"
+    fi
+    AI_ISA=$(echo "$AI_ISA" | xargs)
+
     echo "CPU Model      : ${CPU_MODEL:-Unknown}"
     echo "Architecture   : $ARCH"
     echo "Physical Cores : ${PHYS_CORES:-Unknown}"
@@ -93,6 +132,7 @@ elif [ "$OS_TYPE" = "Linux" ]; then
     echo "L2 Cache       : ${L2_CACHE:-N/A}"
     echo "L3 Cache       : ${L3_CACHE:-N/A}"
     echo "Virtualization : ${VIRT:-None/Disabled}"
+    echo "AI Acceleration: ${AI_ISA:-Generic (通用)}"
 fi
 echo ""
 
@@ -115,7 +155,6 @@ elif [ "$OS_TYPE" = "Linux" ]; then
     TOTAL_GB=$(awk "BEGIN {printf \"%.2f\", $TOTAL_KB / 1048576}")
     echo "Total Capacity : $TOTAL_GB GB"
 
-    # dmidecode requires root privileges to read SMBIOS memory hardware tables
     if [ "$EUID" -eq 0 ] && command -v dmidecode >/dev/null 2>&1; then
         dmidecode -t memory 2>/dev/null | awk '
             /Memory Device$/ { in_dev=1; size=""; type=""; speed=""; mfr=""; slot="" }
@@ -156,7 +195,6 @@ elif [ "$OS_TYPE" = "Linux" ]; then
         echo "GPU Device     : lspci not installed (install pciutils)"
     fi
 
-    # Check NVIDIA GPU details if nvidia-smi is available
     if command -v nvidia-smi >/dev/null 2>&1; then
         echo "--- NVIDIA GPU Details ---"
         nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader | while IFS=',' read -r name vram driver; do
