@@ -23,8 +23,12 @@ if [ "$OS_TYPE" = "Darwin" ]; then
     OS_VER=$(sw_vers -productVersion)
     BUILD_VER=$(sw_vers -buildVersion)
     KERNEL_VER=$(uname -r)
-    BOOT_SEC=$(sysctl -n kern.boottime | awk -F'[ ,=]' '{print $5}')
-    BOOT_TIME=$(date -r "$BOOT_SEC" "+%Y-%m-%d %H:%M:%S" 2>/dev/null || echo "Unknown")
+    BOOT_SEC=$(sysctl -n kern.boottime 2>/dev/null | awk -F'[ ,=]' '{print $5}' | tr -dc '0-9')
+    if [ -n "$BOOT_SEC" ]; then
+        BOOT_TIME=$(date -r "$BOOT_SEC" "+%Y-%m-%d %H:%M:%S" 2>/dev/null)
+    else
+        BOOT_TIME="Unknown"
+    fi
     
     echo "Current User : $CURRENT_USER"
     echo "Hostname     : $HOSTNAME"
@@ -51,22 +55,34 @@ echo ""
 # 2. CPU Model, Core Parameters, and Core AI Acceleration
 echo -e "${CYAN}================ [2. CPU & AI Acceleration] ================${NC}"
 if [ "$OS_TYPE" = "Darwin" ]; then
-    CPU_MODEL=$(sysctl -n machdep.cpu.brand_string 2>/dev/null || echo "Apple Silicon")
-    PHYS_CORES=$(sysctl -n hw.physicalcpu)
-    LOG_CORES=$(sysctl -n hw.logicalcpu)
-    CPU_FREQ_HZ=$(sysctl -n hw.cpufrequency 2>/dev/null)
+    CPU_MODEL=$(sysctl -n machdep.cpu.brand_string 2>/dev/null)
+    [ -z "$CPU_MODEL" ] && CPU_MODEL="Apple Silicon"
+    PHYS_CORES=$(sysctl -n hw.physicalcpu 2>/dev/null | tr -dc '0-9')
+    LOG_CORES=$(sysctl -n hw.logicalcpu 2>/dev/null | tr -dc '0-9')
     
-    if [ -n "$CPU_FREQ_HZ" ]; then
-        BASE_CLOCK="$(awk "BEGIN {printf \"%.2f\", $CPU_FREQ_HZ / 1000000000}") GHz"
+    # Sanitize numeric sysctl values before passing to BSD awk via -v
+    CPU_FREQ_HZ=$(sysctl -n hw.cpufrequency 2>/dev/null | head -n1 | tr -dc '0-9')
+    if [ -n "$CPU_FREQ_HZ" ] && [ "$CPU_FREQ_HZ" -gt 0 ] 2>/dev/null; then
+        BASE_CLOCK="$(awk -v freq="$CPU_FREQ_HZ" 'BEGIN {printf "%.2f", freq / 1000000000}') GHz"
     else
         BASE_CLOCK="Dynamic / Apple Silicon"
     fi
     
-    L2_CACHE=$(sysctl -n hw.l2cachesize 2>/dev/null)
-    L3_CACHE=$(sysctl -n hw.l3cachesize 2>/dev/null)
-    L2_STR=$([ -n "$L2_CACHE" ] && echo "$(awk "BEGIN {printf \"%.2f\", $L2_CACHE / 1048576}") MB" || echo "N/A")
-    L3_STR=$([ -n "$L3_CACHE" ] && echo "$(awk "BEGIN {printf \"%.2f\", $L3_CACHE / 1048576}") MB" || echo "N/A")
-    VIRT_SUPPORT=$(sysctl -n kern.hv_support 2>/dev/null)
+    L2_CACHE=$(sysctl -n hw.l2cachesize 2>/dev/null | head -n1 | tr -dc '0-9')
+    if [ -n "$L2_CACHE" ] && [ "$L2_CACHE" -gt 0 ] 2>/dev/null; then
+        L2_STR="$(awk -v val="$L2_CACHE" 'BEGIN {printf "%.2f", val / 1048576}') MB"
+    else
+        L2_STR="N/A"
+    fi
+
+    L3_CACHE=$(sysctl -n hw.l3cachesize 2>/dev/null | head -n1 | tr -dc '0-9')
+    if [ -n "$L3_CACHE" ] && [ "$L3_CACHE" -gt 0 ] 2>/dev/null; then
+        L3_STR="$(awk -v val="$L3_CACHE" 'BEGIN {printf "%.2f", val / 1048576}') MB"
+    else
+        L3_STR="N/A (SLC)"
+    fi
+
+    VIRT_SUPPORT=$(sysctl -n kern.hv_support 2>/dev/null | tr -dc '0-9')
     [ "$VIRT_SUPPORT" = "1" ] && VIRT_STR="Enabled" || VIRT_STR="Disabled/N/A"
 
     # Check mainstream AI inference instruction sets only
@@ -88,13 +104,13 @@ if [ "$OS_TYPE" = "Darwin" ]; then
 
     echo "CPU Model      : $CPU_MODEL"
     echo "Architecture   : $ARCH"
-    echo "Physical Cores : $PHYS_CORES"
-    echo "Logical Cores  : $LOG_CORES"
+    echo "Physical Cores : ${PHYS_CORES:-Unknown}"
+    echo "Logical Cores  : ${LOG_CORES:-Unknown}"
     echo "Base Clock     : $BASE_CLOCK"
     echo "L2 Cache       : $L2_STR"
     echo "L3 Cache       : $L3_STR"
     echo "Virtualization : $VIRT_STR"
-    echo "AI Acceleration: ${AI_ISA:-Generic (通用)}"
+    echo "AI Acceleration: ${AI_ISA:-Generic}"
 elif [ "$OS_TYPE" = "Linux" ]; then
     CPU_MODEL=$(lscpu | awk -F: '/Model name/ {gsub(/^[ \t]+/, "", $2); print $2; exit}')
     SOCKETS=$(lscpu | awk -F: '/Socket\(s\)/ {gsub(/^[ \t]+/, "", $2); print $2; exit}')
@@ -132,15 +148,15 @@ elif [ "$OS_TYPE" = "Linux" ]; then
     echo "L2 Cache       : ${L2_CACHE:-N/A}"
     echo "L3 Cache       : ${L3_CACHE:-N/A}"
     echo "Virtualization : ${VIRT:-None/Disabled}"
-    echo "AI Acceleration: ${AI_ISA:-Generic (通用)}"
+    echo "AI Acceleration: ${AI_ISA:-Generic}"
 fi
 echo ""
 
 # 3. Memory Type, Speed, and Capacity
 echo -e "${CYAN}================ [3. Memory Configuration] =================${NC}"
 if [ "$OS_TYPE" = "Darwin" ]; then
-    TOTAL_BYTES=$(sysctl -n hw.memsize)
-    TOTAL_GB=$(awk "BEGIN {printf \"%.2f\", $TOTAL_BYTES / 1073741824}")
+    TOTAL_BYTES=$(sysctl -n hw.memsize 2>/dev/null | head -n1 | tr -dc '0-9')
+    TOTAL_GB=$(awk -v val="${TOTAL_BYTES:-0}" 'BEGIN {printf "%.2f", val / 1073741824}')
     MEM_INFO=$(system_profiler SPMemoryDataType 2>/dev/null)
     MEM_TYPE=$(echo "$MEM_INFO" | awk -F: '/Type:/ {gsub(/^[ \t]+/, "", $2); print $2; exit}')
     MEM_SPEED=$(echo "$MEM_INFO" | awk -F: '/Speed:/ {gsub(/^[ \t]+/, "", $2); print $2; exit}')
@@ -152,7 +168,7 @@ if [ "$OS_TYPE" = "Darwin" ]; then
     echo "Manufacturer   : ${MEM_MFR:-Apple / Onboard}"
 elif [ "$OS_TYPE" = "Linux" ]; then
     TOTAL_KB=$(awk '/MemTotal/ {print $2}' /proc/meminfo)
-    TOTAL_GB=$(awk "BEGIN {printf \"%.2f\", $TOTAL_KB / 1048576}")
+    TOTAL_GB=$(awk -v val="${TOTAL_KB:-0}" 'BEGIN {printf "%.2f", val / 1048576}')
     echo "Total Capacity : $TOTAL_GB GB"
 
     if [ "$EUID" -eq 0 ] && command -v dmidecode >/dev/null 2>&1; then
@@ -197,9 +213,3 @@ elif [ "$OS_TYPE" = "Linux" ]; then
 
     if command -v nvidia-smi >/dev/null 2>&1; then
         echo "--- NVIDIA GPU Details ---"
-        nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader | while IFS=',' read -r name vram driver; do
-            echo "Model / VRAM   :$name -$vram (Driver:$driver)"
-        done
-    fi
-fi
-echo ""
