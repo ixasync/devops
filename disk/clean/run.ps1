@@ -1,63 +1,63 @@
-@echo off
-title Windows 11 C盘深度清理工具
-color 0A
+# 自动请求管理员权限
+if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    Write-Host "正在请求管理员权限，请在弹窗中点击“是”..." -ForegroundColor Yellow
+    Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`"" -Verb RunAs
+    exit
+}
 
-:: 自动获取管理员权限
->nul 2>&1 "%SYSTEMROOT%\system32\cacls.exe" "%SYSTEMROOT%\system32\config\system"
-if '%errorlevel%' NEQ '0' (
-    echo 正在请求管理员权限，请在弹窗中点击“是”...
-    goto UACPrompt
-) else ( goto gotAdmin )
+$ErrorActionPreference = "SilentlyContinue"
+$Host.UI.RawUI.WindowTitle = "Windows 11 C盘深度清理工具 (PowerShell版)"
 
-:UACPrompt
-    echo Set UAC = CreateObject^("Shell.Application"^) > "%temp%\getadmin.vbs"
-    echo UAC.ShellExecute "%~s0", "", "", "runas", 1 >> "%temp%\getadmin.vbs"
-    "%temp%\getadmin.vbs"
-    exit /B
+# 记录清理前的 C 盘可用空间
+$BeforeFree = (Get-PSDrive C).Free
 
-:gotAdmin
-    if exist "%temp%\getadmin.vbs" ( del "%temp%\getadmin.vbs" )
-    pushd "%CD%"
-    CD /D "%~dp0"
+Write-Host "========================================================" -ForegroundColor Cyan
+Write-Host "           Windows 11 C盘安全深度清理脚本" -ForegroundColor Cyan
+Write-Host "   清理范围：临时文件、更新缓存、系统日志、浏览器缓存" -ForegroundColor Cyan
+Write-Host "========================================================" -ForegroundColor Cyan
+Write-Host ""
 
-echo ========================================================
-echo           Windows 11 C盘安全深度清理脚本
-echo   清理范围：系统临时文件、更新缓存、日志文件、浏览器缓存
-echo ========================================================
-echo.
-pause
+# 辅助清理函数
+function Clear-TargetFolder {
+    param ([string]$Path)
+    if (Test-Path $Path) {
+        Get-ChildItem -Path $Path -Force -Recurse | Remove-Item -Force -Recurse
+    }
+}
 
-echo [1/6] 正在清理用户及系统临时文件...
-del /f /s /q "%temp%\*.*" >nul 2>&1
-for /d %%p in ("%temp%\*.*") do rmdir "%%p" /s /q >nul 2>&1
-del /f /s /q "C:\Windows\Temp\*.*" >nul 2>&1
-for /d %%p in ("C:\Windows\Temp\*.*") do rmdir "%%p" /s /q >nul 2>&1
+Write-Host "[1/6] 正在清理用户及系统临时文件..." -ForegroundColor Green
+Clear-TargetFolder "$env:TEMP\*"
+Clear-TargetFolder "C:\Windows\Temp\*"
 
-echo [2/6] 正在停止更新服务并清理 Windows 更新缓存...
-net stop wuauserv >nul 2>&1
-net stop bits >nul 2>&1
-del /f /s /q "C:\Windows\SoftwareDistribution\Download\*.*" >nul 2>&1
-for /d %%p in ("C:\Windows\SoftwareDistribution\Download\*.*") do rmdir "%%p" /s /q >nul 2>&1
-net start wuauserv >nul 2>&1
-net start bits >nul 2>&1
+Write-Host "[2/6] 正在停止更新服务并清理 Windows 更新缓存..." -ForegroundColor Green
+Stop-Service -Name wuauserv -Force
+Stop-Service -Name bits -Force
+Clear-TargetFolder "C:\Windows\SoftwareDistribution\Download\*"
+Start-Service -Name wuauserv
+Start-Service -Name bits
 
-echo [3/6] 正在清理系统日志、错误报告及预读取缓存...
-del /f /s /q "C:\Windows\Logs\*.*" >nul 2>&1
-del /f /s /q "C:\Windows\Prefetch\*.*" >nul 2>&1
-del /f /s /q "%ProgramData%\Microsoft\Windows\WER\*.*" >nul 2>&1
+Write-Host "[3/6] 正在清理系统日志、错误报告及预读取缓存..." -ForegroundColor Green
+Clear-TargetFolder "C:\Windows\Logs\*"
+Clear-TargetFolder "C:\Windows\Prefetch\*"
+Clear-TargetFolder "$env:ProgramData\Microsoft\Windows\WER\*"
 
-echo [4/6] 正在清理 Edge 浏览器缓存及 DNS 缓存...
-del /f /s /q "%LocalAppData%\Microsoft\Edge\User Data\Default\Cache\*.*" >nul 2>&1
-ipconfig /flushdns >nul 2>&1
+Write-Host "[4/6] 正在清理 Edge 浏览器缓存及 DNS 缓存..." -ForegroundColor Green
+Clear-TargetFolder "$env:LOCALAPPDATA\Microsoft\Edge\User Data\Default\Cache\*"
+Clear-DnsClientCache
 
-echo [5/6] 正在运行 Windows 组分存储清理 (清理旧版更新备份，耗时较长请耐心等待)...
+Write-Host "[5/6] 正在运行 Windows 组件存储清理 (清理旧版更新备份，耗时较长请耐心等待)..." -ForegroundColor Green
 Dism.exe /online /Cleanup-Image /StartComponentCleanup
 
-echo [6/6] 正在清理回收站...
-rd /s /q C:\$Recycle.Bin >nul 2>&1
+Write-Host "[6/6] 正在清空回收站..." -ForegroundColor Green
+Clear-RecycleBin -DriveLetter C -Force
 
-echo.
-echo ========================================================
-echo                 清理完成！C盘空间已释放。
-echo ========================================================
-pause
+# 计算释放的总空间
+$AfterFree = (Get-PSDrive C).Free
+$FreedMB = [math]::Round(($AfterFree - $BeforeFree) / 1MB, 2)
+if ($FreedMB -lt 0) { $FreedMB = 0 }
+
+Write-Host ""
+Write-Host "========================================================" -ForegroundColor Cyan
+Write-Host "  清理完成！本次共释放 C 盘空间：$FreedMB MB" -ForegroundColor Yellow
+Write-Host "========================================================" -ForegroundColor Cyan
+Read-Host "按回车键退出"
