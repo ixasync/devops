@@ -5,12 +5,37 @@ $PointerFile = Join-Path $ConfigDir "install.txt"
 $PythonExe   = ""
 $IsInstalled = $false
 
+# Parse --reinstall flag and filter remaining CLI arguments
+$ForceReinstall = $false
+$ForwardArgs = @()
+foreach ($arg in $args) {
+    if ($arg -eq "--reinstall") {
+        $ForceReinstall = $true
+    } else {
+        $ForwardArgs += $arg
+    }
+}
+
+# Handle --reinstall cleanup if requested
+if ($ForceReinstall) {
+    Write-Host "[*] --reinstall flag detected. Cleaning up existing installation..." -ForegroundColor Yellow
+    if (Test-Path $PointerFile) {
+        $OldPath = (Get-Content $PointerFile -Raw).Trim()
+        if ($OldPath -and (Test-Path $OldPath)) {
+            Write-Host " -> Removing old directory: $OldPath" -ForegroundColor Gray
+            Remove-Item -Recurse -Force $OldPath -ErrorAction SilentlyContinue
+        }
+        Remove-Item -Force $PointerFile -ErrorAction SilentlyContinue
+    }
+}
+
 # 1. Check if install.txt exists and points to a valid LLaMA-Factory environment
-if (Test-Path $PointerFile) {
+if (-not $ForceReinstall -and (Test-Path $PointerFile)) {
     $SavedPath = (Get-Content $PointerFile -Raw).Trim()
     if ($SavedPath) {
         $CandidatePy = Join-Path $SavedPath ".venv\Scripts\python.exe"
-        if (Test-Path $CandidatePy) {
+        $PyProject   = Join-Path $SavedPath "pyproject.toml"
+        if ((Test-Path $CandidatePy) -and (Test-Path $PyProject)) {
             $IsInstalled = $true
             $PythonExe = $CandidatePy
         }
@@ -23,16 +48,17 @@ if (-not $IsInstalled) {
     $InstallDir = Join-Path $CurrentDir "LlamaFactory"
     $VenvDir    = Join-Path $InstallDir ".venv"
 
-    Write-Host "[!] Valid LLaMA-Factory installation not found." -ForegroundColor Yellow
-    $Confirm = Read-Host "Shallow-clone and install into current directory ($InstallDir)? [Y/n]"
-    if ($Confirm -ne "" -and $Confirm -notmatch "^[Yy]$") {
-        Write-Host "Installation canceled." -ForegroundColor Gray
-        exit 0
+    if (-not $ForceReinstall) {
+        Write-Host "[!] Valid LLaMA-Factory installation not found." -ForegroundColor Yellow
+        $Confirm = Read-Host "Shallow-clone and install into current directory ($InstallDir)? [Y/n]"
+        if ($Confirm -ne "" -and $Confirm -notmatch "^[Yy]$") {
+            Write-Host "Installation canceled." -ForegroundColor Gray
+            exit 0
+        }
     }
 
     Write-Host "`n[1/4] Shallow-cloning LLaMA-Factory repository..." -ForegroundColor Green
     if (Test-Path $InstallDir) { Remove-Item -Recurse -Force $InstallDir }
-    # Decode exact GitHub repo URL safely
     $RepoUrl = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String("aHR0cHM6Ly9naXRodWIuY29tL2hpeW91Z2EvTExhTUEtRmFjdG9yeS5naXQ="))
     git clone --depth 1 $RepoUrl $InstallDir
 
@@ -68,13 +94,13 @@ if (-not $IsInstalled) {
     Write-Host "`nInstallation complete! Path saved to: $PointerFile`n" -ForegroundColor Cyan
 }
 
-# 3. Inject virtual environment PATH and forward all CLI arguments via python -m llamafactory.cli
+# 3. Inject virtual environment PATH and forward remaining CLI arguments
 $VenvScripts = Split-Path -Parent $PythonExe
 $env:VIRTUAL_ENV = Split-Path -Parent $VenvScripts
 $env:PATH = "$VenvScripts;$env:PATH"
 
-if ($args.Count -eq 0) {
+if ($ForwardArgs.Count -eq 0) {
     & $PythonExe -m llamafactory.cli webui
 } else {
-    & $PythonExe -m llamafactory.cli @args
+    & $PythonExe -m llamafactory.cli @ForwardArgs
 }
