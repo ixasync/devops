@@ -58,13 +58,21 @@ if (-not (Test-Path $QuantExe)) {
     exit 1
 }
 
-# 3. Check .safetensors in target directory
+# 3. Check target directory, LoRA adapter, and .safetensors files
 if (-not (Test-Path $ModelDir -PathType Container)) {
     Write-Error "Model directory not found: $ModelDir"
     exit 1
 }
 
 $ModelItem = Get-Item $ModelDir
+
+# Reject unmerged LoRA adapters
+if (Test-Path (Join-Path $ModelItem.FullName "adapter_config.json")) {
+    Write-Host "Detected LoRA adapter (adapter_config.json found) in: $($ModelItem.FullName)" -ForegroundColor Red
+    Write-Host "Please merge the LoRA weights with the base model first before converting to GGUF." -ForegroundColor Yellow
+    exit 1
+}
+
 if (-not (Get-ChildItem -Path $ModelItem.FullName -Filter "*.safetensors" -File)) {
     Write-Host "No .safetensors files found in: $($ModelItem.FullName)" -ForegroundColor Red
     exit 1
