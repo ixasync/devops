@@ -1,12 +1,15 @@
 <#
 .SYNOPSIS
-    Check or set persistent environment variables visible in Windows Environment Variables dialog.
+    Check or set persistent Windows environment variables.
 .EXAMPLE
-    .\Set-Env.ps1 LLAMA_CPP_DIR
-    # Check if LLAMA_CPP_DIR exists in Machine scope and print its value.
+    .\run.ps1 JAVA_HOME
+    # Checks both User and Machine scopes and prints the value with a [User] or [Machine] prefix.
 .EXAMPLE
-    .\Set-Env.ps1 LLAMA_CPP_DIR "D:\llama.cpp"
-    # Create directly if missing; if present, show old/new values and prompt y/n to overwrite.
+    .\run.ps1 JAVA_HOME "C:\Program Files\Java\jdk-21"
+    # Sets User environment variable by default (prompts y/n if it already exists in User scope).
+.EXAMPLE
+    .\run.ps1 JAVA_HOME "C:\Program Files\Java\jdk-21" -System
+    # Sets Machine (System) environment variable (requires Admin).
 #>
 
 param (
@@ -17,9 +20,13 @@ param (
     [AllowEmptyString()]
     [string]$Value,
 
-    [Parameter(Mandatory=$false, HelpMessage="Scope: Machine (System, default) or User")]
-    [ValidateSet("Machine", "User")]
-    [string]$Scope = "Machine"
+    [Parameter(Mandatory=$false, HelpMessage="Target System (Machine) scope instead of default User scope")]
+    [Alias("s")]
+    [switch]$System,
+
+    [Parameter(Mandatory=$false, HelpMessage="Explicit scope: User (default) or Machine")]
+    [ValidateSet("User", "Machine")]
+    [string]$Scope = "User"
 )
 
 # Ensure current shell runs as Administrator when modifying Machine-level variables
@@ -32,7 +39,7 @@ function Assert-Admin {
     }
 }
 
-# Broadcast WM_SETTINGCHANGE so Windows shells/dialogs can pick up updates
+# Broadcast WM_SETTINGCHANGE so Windows shells/dialogs pick up updates
 function Broadcast-EnvChange {
     if (-not ("Win32.NativeMethods" -as [type])) {
         Add-Type -Namespace Win32 -Name NativeMethods -MemberDefinition @"
@@ -55,40 +62,71 @@ function Broadcast-EnvChange {
     [Win32.NativeMethods]::SendMessageTimeout($HWND_BROADCAST, $WM_SETTINGCHANGE, [UIntPtr]::Zero, "Environment", $SMTO_ABORTIFHUNG, 5000, [ref]$result) | Out-Null
 }
 
-# Resolve target registry key used by the Windows System Properties dialog
-$RegPath = if ($Scope -eq "Machine") {
-    "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
-} else {
-    "HKCU:\Environment"
+# Helper to read persistent value directly from Windows registry
+function Get-PersistentEnv {
+    param([string]$VarName, [string]$VarScope)
+    $regPath = if ($VarScope -eq "Machine") {
+        "HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
+    } else {
+        "HKCU:\Environment"
+    }
+    $item = Get-ItemProperty -Path $regPath -Name $VarName -ErrorAction SilentlyContinue
+    if ($null -ne $item) {
+        return [PSCustomObject]@{
+            Exists  = $true
+            Value   = $item.$VarName
+            RegPath = $regPath
+        }
+    }
+    return [PSCustomObject]@{
+        Exists  = $false
+        Value   = $null
+        RegPath = $regPath
+    }
 }
 
-# Read current persistent value from registry
-$RegItem = Get-ItemProperty -Path $RegPath -Name $Name -ErrorAction SilentlyContinue
-$Exists = ($null -ne $RegItem)
-$OldValue = if ($Exists) { $RegItem.$Name } else { $null }
-
-# Mode 1: Name only -> check and display
+# ==========================================
+# Mode 1: Name only -> Check both User & Machine
+# ==========================================
 if (-not $PSBoundParameters.ContainsKey('Value')) {
-    if ($Exists) {
-        Write-Host "[$Scope] $Name exists: $OldValue" -ForegroundColor Green
-    } else {
-        Write-Host "[$Scope] $Name does not exist." -ForegroundColor Yellow
+    $UserEnv    = Get-PersistentEnv -VarName $Name -VarScope "User"
+    $MachineEnv = Get-PersistentEnv -VarName $Name -VarScope "Machine"
+    $found = $false
+
+    if ($UserEnv.Exists) {
+        Write-Host "[User] $($UserEnv.Value)" -ForegroundColor Cyan
+        $found = $true
+    }
+    if ($MachineEnv.Exists) {
+        Write-Host "[Machine] $($MachineEnv.Value)" -ForegroundColor Cyan
+        $found = $true
+    }
+
+    if (-not $found) {
+        Write-Host "$Name does not exist." -ForegroundColor Yellow
     }
     exit 0
 }
 
-# Mode 2: Name + Value -> create or confirm overwrite
-if ($Scope -eq "Machine") {
+# ==========================================
+# Mode 2: Name + Value -> Set (Default: User)
+# ==========================================
+$TargetScope = if ($System) { "Machine" } else { $Scope }
+
+if ($TargetScope -eq "Machine") {
     Assert-Admin
 }
 
-if ($Exists) {
-    Write-Host "[$Scope] $Name already exists." -ForegroundColor Yellow
-    Write-Host "  Old value: $OldValue" -ForegroundColor Red
+$TargetInfo = Get-PersistentEnv -VarName $Name -VarScope $TargetScope
+
+if ($TargetInfo.Exists) {
+    Write-Host "[$TargetScope] $Name already exists." -ForegroundColor Yellow
+    Write-Host "  Old value: $($TargetInfo.Value)" -ForegroundColor Red
     Write-Host "  New value: $Value" -ForegroundColor Green
+
     $Confirm = Read-Host "Overwrite? (y/n)"
     if ($Confirm -notin @('y', 'Y')) {
-        Write-Host "Cancelled." -ForegroundColor Gray
+        Write-Host "Cancelled. No changes were made." -ForegroundColor Gray
         exit 0
     }
 }
@@ -96,14 +134,14 @@ if ($Exists) {
 # Use ExpandString when value references %VAR%, otherwise String
 $RegKind = if ($Value -match '%[^%]+%') { "ExpandString" } else { "String" }
 
-if ($Exists) {
-    Set-ItemProperty -Path $RegPath -Name $Name -Value $Value -Type $RegKind
+if ($TargetInfo.Exists) {
+    Set-ItemProperty -Path $TargetInfo.RegPath -Name $Name -Value $Value -Type $RegKind
 } else {
-    New-ItemProperty -Path $RegPath -Name $Name -Value $Value -PropertyType $RegKind | Out-Null
+    New-ItemProperty -Path $TargetInfo.RegPath -Name $Name -Value $Value -PropertyType $RegKind | Out-Null
 }
 
 # Update current PowerShell session and notify Windows
 Set-Item -Path "Env:\$Name" -Value $Value
 Broadcast-EnvChange
 
-Write-Host "Saved [$Scope] $Name ($RegKind)." -ForegroundColor Green
+Write-Host "Saved [$TargetScope] $Name = $Value" -ForegroundColor Green
