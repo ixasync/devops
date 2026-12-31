@@ -52,6 +52,10 @@ if (-not $IsInstalled) {
             "huggingface-hub==0.36.2" `
             "gradio==4.44.1" `
             "pydantic==2.10.6" `
+            "starlette<0.39.0" `
+            "fastapi<0.115.0" `
+            "httpx[socks]" `
+            "socksio" `
             "bitsandbytes>=0.45.3"
     } finally {
         Pop-Location
