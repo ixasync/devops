@@ -67,7 +67,8 @@ if (-not $IsInstalled) {
     Write-Host "`n[1/4] Shallow-cloning LLaMA-Factory repository..." -ForegroundColor Green
     if (Test-Path $InstallDir) { Remove-Item -Recurse -Force $InstallDir }
     
-    $RepoUrl = "https://github.com"
+    $RepoHost = "https://github.com"
+    $RepoUrl  = "$RepoHost/hiyouga/LlamaFactory.git"
     git clone --depth 1 $RepoUrl $InstallDir
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $InstallDir "pyproject.toml"))) {
         Write-Host "`n[!] Failed to clone repository (GitHub connection reset or network error)." -ForegroundColor Red
