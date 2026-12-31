@@ -1,33 +1,76 @@
 <#
 .SYNOPSIS
-    Check or set persistent Windows environment variables.
+    Check, set, or delete persistent Windows environment variables.
+.EXAMPLE
+    .\run.ps1 -h
+    .\run.ps1 --help
 .EXAMPLE
     .\run.ps1 JAVA_HOME
-    # Checks both User and Machine scopes and prints the value with a [User] or [Machine] prefix.
+    # Checks User and Machine scopes and prints values with [User] or [Machine] prefix.
 .EXAMPLE
     .\run.ps1 JAVA_HOME "C:\Program Files\Java\jdk-21"
-    # Sets User environment variable by default (prompts y/n if it already exists in User scope).
+    # Sets User environment variable (prompts y/n to overwrite if it already exists).
 .EXAMPLE
-    .\run.ps1 JAVA_HOME "C:\Program Files\Java\jdk-21" -System
-    # Sets Machine (System) environment variable (requires Admin).
+    .\run.ps1 JAVA_HOME "C:\Program Files\Java\jdk-21" -s
+    # Sets System (Machine) environment variable (requires Admin).
+.EXAMPLE
+    .\run.ps1 JAVA_HOME -d
+    # Deletes User environment variable (prompts y/n to confirm).
+.EXAMPLE
+    .\run.ps1 JAVA_HOME -d -s
+    # Deletes System (Machine) environment variable (requires Admin, prompts y/n to confirm).
 #>
 
 param (
-    [Parameter(Mandatory=$true, Position=0, HelpMessage="Environment variable name")]
+    [Parameter(Mandatory=$false, Position=0)]
     [string]$Name,
 
-    [Parameter(Mandatory=$false, Position=1, HelpMessage="Environment variable value (omit to query only)")]
+    [Parameter(Mandatory=$false, Position=1)]
     [AllowEmptyString()]
     [string]$Value,
 
-    [Parameter(Mandatory=$false, HelpMessage="Target System (Machine) scope instead of default User scope")]
-    [Alias("s")]
-    [switch]$System,
+    [Parameter(Mandatory=$false)]
+    [switch]$s,
 
-    [Parameter(Mandatory=$false, HelpMessage="Explicit scope: User (default) or Machine")]
-    [ValidateSet("User", "Machine")]
-    [string]$Scope = "User"
+    [Parameter(Mandatory=$false)]
+    [switch]$d,
+
+    [Parameter(Mandatory=$false)]
+    [switch]$h,
+
+    [Parameter(ValueFromRemainingArguments=$true)]
+    [string[]]$RemainingArgs
 )
+
+function Show-Help {
+    Write-Host @"
+Usage:
+  zfr etc env <Name> [Value] [Options]
+
+Modes:
+  Query   : zfr etc env <Name>               Check User & Machine scopes and print values
+  Set     : zfr etc env <Name> <Value>       Set variable (defaults to User; prompts y/n to overwrite)
+  Delete  : zfr etc env <Name> -d            Delete variable (defaults to User; prompts y/n to confirm)
+
+Options:
+  -s          Target System (Machine) scope instead of User (requires Admin)
+  -d          Delete the specified environment variable
+  -h, --help  Show this help message
+
+Examples:
+  zfr etc env JAVA_HOME
+  zfr etc env JAVA_HOME "C:\Program Files\Java\jdk-21"
+  zfr etc env JAVA_HOME "C:\Program Files\Java\jdk-21" -s
+  zfr etc env JAVA_HOME -d
+  zfr etc env JAVA_HOME -d -s
+"@ -ForegroundColor Cyan
+}
+
+# Handle -h, --help, or empty arguments
+if ($h -or ($RemainingArgs -contains "--help") -or ($Name -in @("-h", "--help", "/?")) -or [string]::IsNullOrWhiteSpace($Name)) {
+    Show-Help
+    exit 0
+}
 
 # Ensure current shell runs as Administrator when modifying Machine-level variables
 function Assert-Admin {
@@ -85,8 +128,41 @@ function Get-PersistentEnv {
     }
 }
 
+$TargetScope = if ($s) { "Machine" } else { "User" }
+
 # ==========================================
-# Mode 1: Name only -> Check both User & Machine
+# Mode 1: Delete (-d)
+# ==========================================
+if ($d) {
+    if ($TargetScope -eq "Machine") {
+        Assert-Admin
+    }
+
+    $TargetInfo = Get-PersistentEnv -VarName $Name -VarScope $TargetScope
+    if (-not $TargetInfo.Exists) {
+        Write-Host "[$TargetScope] $Name does not exist." -ForegroundColor Yellow
+        exit 0
+    }
+
+    Write-Host "[$TargetScope] Preparing to delete $Name :" -ForegroundColor Yellow
+    Write-Host "  Current value: $($TargetInfo.Value)" -ForegroundColor Red
+
+    $Confirm = Read-Host "Confirm deletion? (y/n)"
+    if ($Confirm -notin @('y', 'Y')) {
+        Write-Host "Cancelled. No changes were made." -ForegroundColor Gray
+        exit 0
+    }
+
+    Remove-ItemProperty -Path $TargetInfo.RegPath -Name $Name
+    Remove-Item -Path "Env:\$Name" -ErrorAction SilentlyContinue
+    Broadcast-EnvChange
+
+    Write-Host "Deleted [$TargetScope] $Name." -ForegroundColor Green
+    exit 0
+}
+
+# ==========================================
+# Mode 2: Name only -> Check both User & Machine
 # ==========================================
 if (-not $PSBoundParameters.ContainsKey('Value')) {
     $UserEnv    = Get-PersistentEnv -VarName $Name -VarScope "User"
@@ -109,10 +185,8 @@ if (-not $PSBoundParameters.ContainsKey('Value')) {
 }
 
 # ==========================================
-# Mode 2: Name + Value -> Set (Default: User)
+# Mode 3: Name + Value -> Set (Default: User)
 # ==========================================
-$TargetScope = if ($System) { "Machine" } else { $Scope }
-
 if ($TargetScope -eq "Machine") {
     Assert-Admin
 }
