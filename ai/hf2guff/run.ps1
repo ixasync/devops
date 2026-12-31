@@ -19,7 +19,7 @@ param (
     [string]$OutType = "f16",
 
     [Parameter(Mandatory = $false)]
-    [string]$PythonExe = "python",
+    [string]$PythonExe = "",
 
     [Parameter(Mandatory = $false)]
     [switch]$CleanTemp
@@ -38,6 +38,12 @@ if ([string]::IsNullOrWhiteSpace($LlamaCppDir) -or -not (Test-Path $ConvertScrip
     Write-Host '  uv venv --python 3.12 D:\llama.cpp\.venv' -ForegroundColor Cyan
     Write-Host '  uv pip install --python D:\llama.cpp\.venv -r D:\llama.cpp\requirements.txt' -ForegroundColor Cyan
     exit 1
+}
+
+# Resolve Python executable (prefer $LLAMA_CPP_DIR\.venv\Scripts\python.exe if not specified)
+if ([string]::IsNullOrWhiteSpace($PythonExe)) {
+    $VenvPython = Join-Path $LlamaCppDir ".venv\Scripts\python.exe"
+    $PythonExe = if (Test-Path $VenvPython) { $VenvPython } else { "python" }
 }
 
 # 2. Check prebuild/ directory for llama-quantize.exe
@@ -68,12 +74,12 @@ if (-not (Get-ChildItem -Path $ModelItem.FullName -Filter "*.safetensors" -File)
 $OutputDir = $ModelItem.Parent.FullName
 $BaseGguf = Join-Path $OutputDir "$($ModelItem.Name)-$($OutType.ToUpper()).gguf"
 
-Write-Host ">>> [1/2] Converting to $OutType GGUF..." -ForegroundColor Cyan
+Write-Host ">>> [1/2] Converting to $OutType GGUF (using $PythonExe)..." -ForegroundColor Cyan
 & $PythonExe $ConvertScript $ModelItem.FullName --outfile $BaseGguf --outtype $OutType
 if ($LASTEXITCODE -ne 0) {
     Write-Host "`nConversion failed. Create a uv venv if dependencies are missing:" -ForegroundColor Yellow
-    Write-Host '  uv venv --python 3.12 .venv' -ForegroundColor Cyan
-    Write-Host "  uv pip install --python .venv -r `"$LlamaCppDir\requirements.txt`"" -ForegroundColor Cyan
+    Write-Host "  uv venv --python 3.12 `"$LlamaCppDir\.venv`"" -ForegroundColor Cyan
+    Write-Host "  uv pip install --python `"$LlamaCppDir\.venv`" -r `"$LlamaCppDir\requirements.txt`"" -ForegroundColor Cyan
     exit $LASTEXITCODE
 }
 
