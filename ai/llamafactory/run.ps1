@@ -71,7 +71,7 @@ if (-not $IsInstalled) {
     git clone --depth 1 $RepoUrl $InstallDir
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path (Join-Path $InstallDir "pyproject.toml"))) {
         Write-Host "`n[!] Failed to clone repository (GitHub connection reset or network error)." -ForegroundColor Red
-        Write-Host "    Please check your proxy/network settings (e.g. git config --global http.proxy) and try again." -ForegroundColor Yellow
+        Write-Host "    Please ensure your proxy is enabled (e.g. run 'proxy') and try again." -ForegroundColor Yellow
         if (Test-Path $InstallDir) { Remove-Item -Recurse -Force $InstallDir -ErrorAction SilentlyContinue }
         exit 1
     }
