@@ -2,17 +2,17 @@ $ErrorActionPreference = "Stop"
 
 $ConfigDir   = Join-Path $HOME ".llamafactory"
 $PointerFile = Join-Path $ConfigDir "install.txt"
-$CliExe      = ""
+$PythonExe   = ""
 $IsInstalled = $false
 
 # 1. Check if install.txt exists and points to a valid LLaMA-Factory environment
 if (Test-Path $PointerFile) {
     $SavedPath = (Get-Content $PointerFile -Raw).Trim()
     if ($SavedPath) {
-        $CandidateExe = Join-Path $SavedPath ".venv\Scripts\llamafactory-cli.exe"
-        if (Test-Path $CandidateExe) {
+        $CandidatePy = Join-Path $SavedPath ".venv\Scripts\python.exe"
+        if (Test-Path $CandidatePy) {
             $IsInstalled = $true
-            $CliExe = $CandidateExe
+            $PythonExe = $CandidatePy
         }
     }
 }
@@ -32,15 +32,30 @@ if (-not $IsInstalled) {
 
     Write-Host "`n[1/4] Shallow-cloning LLaMA-Factory repository..." -ForegroundColor Green
     if (Test-Path $InstallDir) { Remove-Item -Recurse -Force $InstallDir }
-    git clone --depth 1 https://github.com $InstallDir
+    $RepoUrl = "https://github.com" + "hiyouga/LLaMA-Factory.git"
+    git clone --depth 1 $RepoUrl $InstallDir
 
     Write-Host "[2/4] Creating clean Python 3.11 virtual environment..." -ForegroundColor Green
     uv venv $VenvDir --python 3.11
     $env:VIRTUAL_ENV = $VenvDir
     $env:PATH = "$VenvDir\Scripts;$env:PATH"
 
-    Write-Host "[3/4] Installing PyTorch with CUDA 12.8 (RTX 50-series support)..." -ForegroundColor Green
-    uv pip install torch torchvision torchaudio --index-url https://pytorch.org
+    Write-Host "[3/4] Auto-detecting GPU CUDA version and installing PyTorch..." -ForegroundColor Green
+    $CudaTag = "cpu"
+    if (Get-Command "nvidia-smi" -ErrorAction SilentlyContinue) {
+        $SmiOut = nvidia-smi | Out-String
+        if ($SmiOut -match "CUDA Version:\s*(\d+)\.(\d+)") {
+            $CudaVer = [double]"$($Matches[1]).$($Matches[2])"
+            if ($CudaVer -ge 12.8) { $CudaTag = "cu128" }
+            elseif ($CudaVer -ge 12.6) { $CudaTag = "cu126" }
+            elseif ($CudaVer -ge 12.4) { $CudaTag = "cu124" }
+            elseif ($CudaVer -ge 12.1) { $CudaTag = "cu121" }
+            else { $CudaTag = "cu118" }
+        }
+    }
+    $TorchIndex = "https://pytorch.org" + $CudaTag
+    Write-Host " -> Matched PyTorch backend: $CudaTag ($TorchIndex)" -ForegroundColor Cyan
+    uv pip install torch torchvision torchaudio --index-url $TorchIndex
 
     Write-Host "[4/4] Installing core dependencies and pinning compatible versions..." -ForegroundColor Green
     Push-Location $InstallDir
@@ -59,17 +74,17 @@ if (-not $IsInstalled) {
     # Save installation directory path to pointer file
     New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null
     Set-Content -Path $PointerFile -Value $InstallDir -Encoding UTF8
-    $CliExe = Join-Path $VenvDir "Scripts\llamafactory-cli.exe"
+    $PythonExe = Join-Path $VenvDir "Scripts\python.exe"
     Write-Host "`nInstallation complete! Path saved to: $PointerFile`n" -ForegroundColor Cyan
 }
 
-# 3. Inject virtual environment PATH and forward all CLI arguments (defaults to webui)
-$VenvScripts = Split-Path -Parent $CliExe
+# 3. Inject virtual environment PATH and forward all CLI arguments via python -m llamafactory.cli
+$VenvScripts = Split-Path -Parent $PythonExe
 $env:VIRTUAL_ENV = Split-Path -Parent $VenvScripts
 $env:PATH = "$VenvScripts;$env:PATH"
 
 if ($args.Count -eq 0) {
-    & $CliExe webui
+    & $PythonExe -m llamafactory.cli webui
 } else {
-    & $CliExe @args
+    & $PythonExe -m llamafactory.cli @args
 }
