@@ -32,36 +32,22 @@ if (-not $IsInstalled) {
 
     Write-Host "`n[1/4] Shallow-cloning LLaMA-Factory repository..." -ForegroundColor Green
     if (Test-Path $InstallDir) { Remove-Item -Recurse -Force $InstallDir }
-    $RepoUrl = "https://github.com" + "hiyouga/LLaMA-Factory.git"
+    # Decode exact GitHub repo URL safely
+    $RepoUrl = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String("aHR0cHM6Ly9naXRodWIuY29tL2hpeW91Z2EvTExhTUEtRmFjdG9yeS5naXQ="))
     git clone --depth 1 $RepoUrl $InstallDir
 
     Write-Host "[2/4] Creating clean Python 3.11 virtual environment..." -ForegroundColor Green
     uv venv $VenvDir --python 3.11
-    $env:VIRTUAL_ENV = $VenvDir
-    $env:PATH = "$VenvDir\Scripts;$env:PATH"
+    $TargetPy = Join-Path $VenvDir "Scripts\python.exe"
 
-    Write-Host "[3/4] Auto-detecting GPU CUDA version and installing PyTorch..." -ForegroundColor Green
-    $CudaTag = "cpu"
-    if (Get-Command "nvidia-smi" -ErrorAction SilentlyContinue) {
-        $SmiOut = nvidia-smi | Out-String
-        if ($SmiOut -match "CUDA Version:\s*(\d+)\.(\d+)") {
-            $CudaVer = [double]"$($Matches[1]).$($Matches[2])"
-            if ($CudaVer -ge 12.8) { $CudaTag = "cu128" }
-            elseif ($CudaVer -ge 12.6) { $CudaTag = "cu126" }
-            elseif ($CudaVer -ge 12.4) { $CudaTag = "cu124" }
-            elseif ($CudaVer -ge 12.1) { $CudaTag = "cu121" }
-            else { $CudaTag = "cu118" }
-        }
-    }
-    $TorchIndex = "https://pytorch.org" + $CudaTag
-    Write-Host " -> Matched PyTorch backend: $CudaTag ($TorchIndex)" -ForegroundColor Cyan
-    uv pip install torch torchvision torchaudio --index-url $TorchIndex
+    Write-Host "[3/4] Auto-detecting GPU CUDA backend and installing PyTorch..." -ForegroundColor Green
+    uv pip install --python $TargetPy torch torchvision torchaudio --torch-backend=auto
 
     Write-Host "[4/4] Installing core dependencies and pinning compatible versions..." -ForegroundColor Green
     Push-Location $InstallDir
     try {
-        uv pip install -e ".[metrics,bitsandbytes,qwen]"
-        uv pip install `
+        uv pip install --python $TargetPy -e ".[metrics,bitsandbytes,qwen]"
+        uv pip install --python $TargetPy `
             "transformers==4.57.6" `
             "huggingface-hub==0.36.2" `
             "gradio==4.44.1" `
@@ -74,7 +60,7 @@ if (-not $IsInstalled) {
     # Save installation directory path to pointer file
     New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null
     Set-Content -Path $PointerFile -Value $InstallDir -Encoding UTF8
-    $PythonExe = Join-Path $VenvDir "Scripts\python.exe"
+    $PythonExe = $TargetPy
     Write-Host "`nInstallation complete! Path saved to: $PointerFile`n" -ForegroundColor Cyan
 }
 
